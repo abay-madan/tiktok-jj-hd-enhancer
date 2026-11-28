@@ -374,13 +374,15 @@ cancelRenderBtn.addEventListener('click', () => {
 });
 
 function pickSupportedMimeType() {
+  // Prioritize hardware-accelerated / low-memory codecs (H.264 / VP8) over heavy software VP9 on mobile
   const candidates = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
     'video/mp4;codecs=avc1',
     'video/mp4',
-    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=h264,opus',
     'video/webm;codecs=vp8,opus',
-    'video/webm'
+    'video/webm',
+    'video/webm;codecs=vp9,opus'
   ];
   for (const mime of candidates) {
     if (window.MediaRecorder && MediaRecorder.isTypeSupported(mime)) {
@@ -434,6 +436,18 @@ async function startClientRender() {
     return;
   }
 
+  // Unload preview video & WebGL preview context during export to save ~50% mobile RAM/VRAM
+  sourceVideo.pause();
+  playPauseBtn.textContent = '▶️';
+  state.isPlaying = false;
+  sourceVideo.removeAttribute('src');
+  sourceVideo.load();
+  if (state.enhancer && state.enhancer.gl) {
+    const losePreview = state.enhancer.gl.getExtension('WEBGL_lose_context');
+    if (losePreview) losePreview.loseContext();
+    state.enhancer = null;
+  }
+
   // Dedicated hidden video element for deterministic render
   const renderVideo = document.createElement('video');
   renderVideo.src = state.videoURL;
@@ -461,25 +475,15 @@ async function startClientRender() {
   // Capture WebGL canvas stream directly at target FPS
   const stream = glCanvas.captureStream(targetFps);
 
-  // Preserve original audio using AudioContext or captureStream
+  // Preserve original audio using AudioContext ONLY (avoids renderVideo.captureStream duplicating video frames)
   let audioCtx = null;
   try {
-    const vidStream = renderVideo.captureStream
-      ? renderVideo.captureStream()
-      : renderVideo.mozCaptureStream
-      ? renderVideo.mozCaptureStream()
-      : null;
-
-    if (vidStream && vidStream.getAudioTracks().length > 0) {
-      stream.addTrack(vidStream.getAudioTracks()[0]);
-    } else {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const srcNode = audioCtx.createMediaElementSource(renderVideo);
-      const destNode = audioCtx.createMediaStreamDestination();
-      srcNode.connect(destNode);
-      const track = destNode.stream.getAudioTracks()[0];
-      if (track) stream.addTrack(track);
-    }
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const srcNode = audioCtx.createMediaElementSource(renderVideo);
+    const destNode = audioCtx.createMediaStreamDestination();
+    srcNode.connect(destNode);
+    const track = destNode.stream.getAudioTracks()[0];
+    if (track) stream.addTrack(track);
   } catch (audioErr) {
     console.warn('[JJ HD Enhancer] Audio capture fallback:', audioErr);
   }
@@ -489,7 +493,7 @@ async function startClientRender() {
     recorder = new MediaRecorder(stream, {
       mimeType,
       videoBitsPerSecond: targetBitrate,
-      audioBitsPerSecond: 192000
+      audioBitsPerSecond: 128000
     });
   } catch {
     recorder = new MediaRecorder(stream, { mimeType });
@@ -499,11 +503,6 @@ async function startClientRender() {
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
-
-  // Pause preview video while rendering to avoid double audio
-  sourceVideo.pause();
-  playPauseBtn.textContent = '▶️';
-  state.isPlaying = false;
 
   const duration = renderVideo.duration || 10;
   const startWall = performance.now();
@@ -607,5 +606,12 @@ function finishRenderCleanup() {
   state.isRendering = false;
   renderBtn.disabled = false;
   cancelRenderBtn.classList.add('hidden');
+  if (state.videoURL && !sourceVideo.src) {
+    sourceVideo.src = state.videoURL;
+    sourceVideo.load();
+  }
+  if (!state.enhancer && afterCanvas) {
+    state.enhancer = new WebGLVideoEnhancer(afterCanvas);
+  }
   startPreviewLoop();
 }

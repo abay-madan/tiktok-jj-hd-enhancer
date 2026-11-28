@@ -23,7 +23,7 @@
       </div>
       <div class="topbar-badges">
         <span class="pill pill-cyan">WebGL GPU</span>
-        <span class="pill pill-purple">No Server</span>
+        <span class="pill pill-purple">v1.2 Mobile-Safe</span>
       </div>
     </header>
 
@@ -179,8 +179,9 @@
             <div class="field">
               <label for="exportFps">Frame Rate</label>
               <select id="exportFps">
+                <option value="30">30 FPS (Paling Stabil di HP)</option>
                 <option value="60" selected>60 FPS (Smooth)</option>
-                <option value="120">120 FPS (Frame Blending)</option>
+                <option value="120">120 FPS (Desktop / High-End)</option>
               </select>
             </div>
 
@@ -233,7 +234,7 @@
     </footer>
   </div>
 
-  <script src="webgl-filter.js"></script>
-  <script src="app.js"></script>
+  <script src="webgl-filter.js?v=1.2"></script>
+  <script src="app.js?v=1.2"></script>
 </body>
 </html>

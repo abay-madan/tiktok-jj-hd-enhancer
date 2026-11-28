@@ -8,10 +8,10 @@ class WebGLVideoEnhancer {
   constructor(canvas) {
     this.canvas = canvas;
     this.gl = canvas.getContext('webgl', {
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       antialias: false,
       powerPreference: 'high-performance'
-    }) || canvas.getContext('experimental-webgl', { preserveDrawingBuffer: true });
+    }) || canvas.getContext('experimental-webgl', { preserveDrawingBuffer: false });
 
     this.fallback2d = null;
     this.program = null;
