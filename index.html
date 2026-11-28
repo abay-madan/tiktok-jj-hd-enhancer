@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>JJ HD Enhancer — TikTok Video Quality Booster</title>
+  <meta name="description" content="Tingkatkan kualitas visual video pendek TikTok (Soft HD, Crispy JJ/HDR, 4K Ultra Clear) langsung di browser dengan WebGL & MediaRecorder." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- HEADER -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">JJ</div>
+        <div>
+          <h1>JJ HD Enhancer</h1>
+          <p class="tagline">Client-Side WebGL TikTok Enhancer • 100% Browser</p>
+        </div>
+      </div>
+      <div class="topbar-badges">
+        <span class="pill pill-cyan">WebGL GPU</span>
+        <span class="pill pill-purple">No Server</span>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="workspace">
+      <!-- LEFT / TOP: PREVIEW & SPLIT-SCREEN -->
+      <section class="stage-panel">
+        <!-- Upload Dropzone (shown when no video loaded) -->
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" accept="video/mp4,video/webm,video/quicktime,video/*" hidden />
+          <div class="dropzone-inner">
+            <div class="dropzone-icon">🎬</div>
+            <h2>Upload Video TikTok Kamu</h2>
+            <p>Drag &amp; drop atau pilih file lokal (MP4, WebM, MOV)<br />Disarankan durasi 10–30 detik untuk render cepat</p>
+            <button type="button" class="btn btn-primary" id="pickFileBtn">
+              <span>📂</span> Pilih Video dari Perangkat
+            </button>
+          </div>
+        </div>
+
+        <!-- Video Preview + Split-Screen (shown when video loaded) -->
+        <div class="player-wrapper hidden" id="playerWrapper">
+          <div class="video-meta-bar">
+            <div class="meta-chips">
+              <span class="meta-chip" id="metaFilename">-</span>
+              <span class="meta-chip" id="metaResolution">-</span>
+              <span class="meta-chip" id="metaDuration">-</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="changeVideoBtn">Ganti Video</button>
+          </div>
+
+          <div class="comparison-viewport" id="comparisonViewport">
+            <!-- Raw Video (hidden source element) -->
+            <video id="sourceVideo" playsinline loop crossorigin="anonymous"></video>
+
+            <!-- BEFORE Canvas (Raw original frame) -->
+            <canvas id="beforeCanvas" class="preview-canvas"></canvas>
+
+            <!-- AFTER Canvas (WebGL Enhanced frame, clipped by slider) -->
+            <div class="after-layer" id="afterLayer">
+              <canvas id="afterCanvas" class="preview-canvas"></canvas>
+            </div>
+
+            <!-- Labels -->
+            <span class="split-label label-before">BEFORE</span>
+            <span class="split-label label-after">AFTER (HD)</span>
+
+            <!-- Interactive Split Slider Handle -->
+            <div class="split-divider" id="splitDivider" role="slider" aria-label="Split screen comparison slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0">
+              <div class="split-line"></div>
+              <div class="split-knob">⇄</div>
+            </div>
+          </div>
+
+          <!-- Transport Controls -->
+          <div class="transport-bar">
+            <button type="button" class="icon-btn" id="playPauseBtn" title="Play / Pause" aria-label="Play or Pause">▶️</button>
+            <button type="button" class="icon-btn" id="muteBtn" title="Mute / Unmute" aria-label="Mute or Unmute">🔊</button>
+            <span class="time-readout" id="timeReadout">0:00 / 0:00</span>
+            <input type="range" class="seek-bar" id="seekBar" min="0" max="100" value="0" step="0.1" aria-label="Video progress" />
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT / BOTTOM: CONTROLS & EXPORT -->
+      <aside class="controls-panel">
+        <!-- 1. PRESETS -->
+        <div class="card">
+          <div class="card-header">
+            <h3>✨ Preset Khusus TikTok</h3>
+            <button type="button" class="btn-link" id="resetBtn">Reset</button>
+          </div>
+          <div class="preset-grid">
+            <button type="button" class="preset-btn" data-preset="soft-hd">
+              <span class="preset-title">Soft HD</span>
+              <span class="preset-sub">Halus &amp; Natural</span>
+            </button>
+            <button type="button" class="preset-btn active" data-preset="crispy-jj">
+              <span class="preset-title">Crispy JJ / HDR</span>
+              <span class="preset-sub">Tajam &amp; Jedag-Jedug</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="4k-ultra">
+              <span class="preset-title">4K Ultra Clear</span>
+              <span class="preset-sub">Detail Maksimal</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 2. MANUAL SLIDERS -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🎛️ Kontrol Manual Real-Time</h3>
+          </div>
+          <div class="sliders-list">
+            <div class="slider-item">
+              <div class="slider-top">
+                <label for="sharpnessSlider">Sharpness (Ketajaman)</label>
+                <span class="slider-val" id="sharpnessVal">65%</span>
+              </div>
+              <input type="range" id="sharpnessSlider" min="0" max="100" value="65" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-top">
+                <label for="contrastSlider">Contrast / HDR Look</label>
+                <span class="slider-val" id="contrastVal">25%</span>
+              </div>
+              <input type="range" id="contrastSlider" min="-50" max="100" value="25" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-top">
+                <label for="saturationSlider">Saturation (Warna)</label>
+                <span class="slider-val" id="saturationVal">22%</span>
+              </div>
+              <input type="range" id="saturationSlider" min="-50" max="100" value="22" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-top">
+                <label for="brightnessSlider">Brightness</label>
+                <span class="slider-val" id="brightnessVal">4%</span>
+              </div>
+              <input type="range" id="brightnessSlider" min="-50" max="50" value="4" />
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-top">
+                <label for="denoiseSlider">Denoise / Smoothing</label>
+                <span class="slider-val" id="denoiseVal">20%</span>
+              </div>
+              <input type="range" id="denoiseSlider" min="0" max="100" value="20" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. EXPORT & RENDER -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🚀 Pengaturan Export &amp; Render</h3>
+          </div>
+
+          <div class="export-grid">
+            <div class="field">
+              <label for="exportRes">Target Resolusi</label>
+              <select id="exportRes">
+                <option value="1080" selected>1080p Full HD (Rekomendasi TikTok)</option>
+                <option value="1440">2K (1440p)</option>
+                <option value="2160">4K (2160p)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="exportFps">Frame Rate</label>
+              <select id="exportFps">
+                <option value="60" selected>60 FPS (Smooth)</option>
+                <option value="120">120 FPS (Frame Blending)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="exportBitrate">Bitrate Kualitas</label>
+              <select id="exportBitrate">
+                <option value="standard">Standard (12 Mbps)</option>
+                <option value="high" selected>High (25 Mbps — Anti Pecah)</option>
+                <option value="ultra">Ultra (45 Mbps — Maksimal)</option>
+              </select>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-export" id="renderBtn" disabled>
+            ⚡ Render &amp; Export Video HD
+          </button>
+
+          <!-- Render Progress -->
+          <div class="render-progress hidden" id="renderProgress">
+            <div class="render-progress-head">
+              <span id="renderStageText">Mempersiapkan render...</span>
+              <span id="renderPercentText">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="renderBar"></div>
+            </div>
+            <div class="render-eta" id="renderEta">Estimasi waktu: menghitung...</div>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="cancelRenderBtn" style="margin-top:8px;width:100%;">Batalkan Render</button>
+          </div>
+
+          <!-- Download Box -->
+          <div class="download-box hidden" id="downloadBox">
+            <div class="download-info">
+              <strong>✅ Render Selesai!</strong>
+              <span id="downloadMeta">-</span>
+            </div>
+            <a class="btn btn-success" id="downloadLink" download="JJ_HD_Enhanced.mp4">
+              ⬇️ Download Hasil Video
+            </a>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <p>JJ HD Enhancer • Diproses 100% lokal di browser (HTML5 Canvas, WebGL &amp; MediaRecorder API) • Tidak ada video yang diunggah ke server.</p>
+    </footer>
+  </div>
+
+  <script src="webgl-filter.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
