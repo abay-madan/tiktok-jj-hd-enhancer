@@ -42,6 +42,16 @@ const BITRATE_MAP = {
   ultra: 45_000_000
 };
 
+const MOBILE_BITRATE_MAP = {
+  standard: 8_000_000,
+  high: 14_000_000,
+  ultra: 20_000_000
+};
+
+function isMobileDevice() {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
+}
+
 // ============================================================
 // STATE
 // ============================================================
@@ -405,9 +415,17 @@ async function startClientRender() {
   renderProgress.classList.remove('hidden');
   cancelRenderBtn.classList.remove('hidden');
 
+  // Stop preview RAF loop during export to free GPU/CPU for mobile stability
+  if (state.rafId) {
+    cancelAnimationFrame(state.rafId);
+    state.rafId = null;
+  }
+
+  const mobile = isMobileDevice();
   const targetShortEdge = parseInt(exportRes.value, 10);
   const targetFps       = parseInt(exportFps.value, 10);
-  const targetBitrate   = BITRATE_MAP[exportBitrate.value] || 25_000_000;
+  const bitrateTable    = mobile ? MOBILE_BITRATE_MAP : BITRATE_MAP;
+  const targetBitrate   = bitrateTable[exportBitrate.value] || (mobile ? 14_000_000 : 25_000_000);
 
   const mimeType = pickSupportedMimeType();
   if (!mimeType) {
@@ -434,30 +452,14 @@ async function startClientRender() {
     targetShortEdge
   );
 
-  // Offscreen WebGL export canvas + optional frame-blending composite canvas
-  const glCanvas = document.createElement('canvas');
+  // Single offscreen WebGL export canvas (avoids 2D canvas duplication & mobile OOM)
+  let glCanvas = document.createElement('canvas');
   glCanvas.width = dims.width;
   glCanvas.height = dims.height;
-  const glEnhancer = new WebGLVideoEnhancer(glCanvas);
+  let glEnhancer = new WebGLVideoEnhancer(glCanvas);
 
-  // Frame blending buffer for 120fps smooth motion
-  let outputCanvas = glCanvas;
-  let blendCtx = null;
-  let prevFrameCanvas = null;
-
-  if (targetFps === 120) {
-    outputCanvas = document.createElement('canvas');
-    outputCanvas.width = dims.width;
-    outputCanvas.height = dims.height;
-    blendCtx = outputCanvas.getContext('2d');
-
-    prevFrameCanvas = document.createElement('canvas');
-    prevFrameCanvas.width = dims.width;
-    prevFrameCanvas.height = dims.height;
-  }
-
-  // Capture canvas stream
-  const stream = outputCanvas.captureStream(targetFps);
+  // Capture WebGL canvas stream directly at target FPS
+  const stream = glCanvas.captureStream(targetFps);
 
   // Preserve original audio using AudioContext or captureStream
   let audioCtx = null;
@@ -493,7 +495,7 @@ async function startClientRender() {
     recorder = new MediaRecorder(stream, { mimeType });
   }
 
-  const chunks = [];
+  let chunks = [];
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
@@ -510,44 +512,31 @@ async function startClientRender() {
   renderPercentText.textContent = '0%';
   renderBar.style.width = '0%';
 
-  recorder.start(200);
+  // Use 1000ms timeslice to reduce chunk array overhead in RAM
+  recorder.start(1000);
   renderVideo.currentTime = 0;
   await renderVideo.play();
 
-  let hasPrevFrame = false;
-
   await new Promise((resolve) => {
     const step = () => {
-      if (state.cancelRequested || renderVideo.ended || renderVideo.paused) {
+      if (state.cancelRequested || renderVideo.ended) {
         resolve();
         return;
       }
 
-      glEnhancer.render(renderVideo, state.params);
+      if (!renderVideo.paused) {
+        glEnhancer.render(renderVideo, state.params);
 
-      if (targetFps === 120 && blendCtx && prevFrameCanvas) {
-        if (hasPrevFrame) {
-          blendCtx.globalAlpha = 1.0;
-          blendCtx.drawImage(prevFrameCanvas, 0, 0);
-          blendCtx.globalAlpha = 0.65;
-          blendCtx.drawImage(glCanvas, 0, 0);
-          blendCtx.globalAlpha = 1.0;
-        } else {
-          blendCtx.drawImage(glCanvas, 0, 0);
-          hasPrevFrame = true;
+        const pct = Math.min(99, Math.round((renderVideo.currentTime / duration) * 100));
+        renderBar.style.width = `${pct}%`;
+        renderPercentText.textContent = `${pct}%`;
+
+        const elapsedSec = (performance.now() - startWall) / 1000;
+        if (pct > 3) {
+          const totalEst = elapsedSec / (pct / 100);
+          const remaining = Math.max(0, Math.ceil(totalEst - elapsedSec));
+          renderEta.textContent = `Estimasi sisa waktu: ~${remaining} detik`;
         }
-        prevFrameCanvas.getContext('2d').drawImage(glCanvas, 0, 0);
-      }
-
-      const pct = Math.min(99, Math.round((renderVideo.currentTime / duration) * 100));
-      renderBar.style.width = `${pct}%`;
-      renderPercentText.textContent = `${pct}%`;
-
-      const elapsedSec = (performance.now() - startWall) / 1000;
-      if (pct > 3) {
-        const totalEst = elapsedSec / (pct / 100);
-        const remaining = Math.max(0, Math.ceil(totalEst - elapsedSec));
-        renderEta.textContent = `Estimasi sisa waktu: ~${remaining} detik`;
       }
 
       requestAnimationFrame(step);
@@ -564,17 +553,36 @@ async function startClientRender() {
     });
   }
 
+  // Free all GPU/media memory BEFORE assembling final Blob to prevent mobile OOM ("Aw, Snap!")
   stream.getTracks().forEach((t) => t.stop());
   if (audioCtx) audioCtx.close().catch(() => {});
-  renderVideo.src = '';
+  renderVideo.pause();
+  renderVideo.removeAttribute('src');
+  renderVideo.load();
+
+  if (glEnhancer && glEnhancer.gl) {
+    const loseCtx = glEnhancer.gl.getExtension('WEBGL_lose_context');
+    if (loseCtx) loseCtx.loseContext();
+  }
+  glCanvas.width = 0;
+  glCanvas.height = 0;
+  glCanvas = null;
+  glEnhancer = null;
 
   if (state.cancelRequested) {
+    chunks.length = 0;
     renderStageText.textContent = 'Render dibatalkan.';
     finishRenderCleanup();
     return;
   }
 
+  renderStageText.textContent = 'Menyimpan file video...';
+  await new Promise((r) => setTimeout(r, 50));
+
   const blob = new Blob(chunks, { type: mimeType });
+  chunks.length = 0; // Release chunk references immediately
+  chunks = null;
+
   const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
   const baseName = state.file.name.replace(/\.[^.]+$/, '');
   const outName = `${baseName}_JJ_HD_${exportRes.value}p_${targetFps}fps.${ext}`;
@@ -599,4 +607,5 @@ function finishRenderCleanup() {
   state.isRendering = false;
   renderBtn.disabled = false;
   cancelRenderBtn.classList.add('hidden');
+  startPreviewLoop();
 }
