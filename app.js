@@ -472,8 +472,12 @@ async function startClientRender() {
   glCanvas.height = dims.height;
   let glEnhancer = new WebGLVideoEnhancer(glCanvas);
 
-  // Capture WebGL canvas stream directly at target FPS
-  const stream = glCanvas.captureStream(targetFps);
+  // Use manual frame capture (0) when requestFrame() is supported so encoder queue never overflows RAM
+  const stream = glCanvas.captureStream(0);
+  const videoTrack = stream.getVideoTracks()[0];
+  const canRequestFrame = videoTrack && typeof videoTrack.requestFrame === 'function';
+  const fallbackStream = canRequestFrame ? null : glCanvas.captureStream(targetFps);
+  const activeStream = canRequestFrame ? stream : fallbackStream;
 
   // Preserve original audio using AudioContext ONLY (avoids renderVideo.captureStream duplicating video frames)
   let audioCtx = null;
@@ -483,20 +487,20 @@ async function startClientRender() {
     const destNode = audioCtx.createMediaStreamDestination();
     srcNode.connect(destNode);
     const track = destNode.stream.getAudioTracks()[0];
-    if (track) stream.addTrack(track);
+    if (track) activeStream.addTrack(track);
   } catch (audioErr) {
     console.warn('[JJ HD Enhancer] Audio capture fallback:', audioErr);
   }
 
   let recorder;
   try {
-    recorder = new MediaRecorder(stream, {
+    recorder = new MediaRecorder(activeStream, {
       mimeType,
       videoBitsPerSecond: targetBitrate,
       audioBitsPerSecond: 128000
     });
   } catch {
-    recorder = new MediaRecorder(stream, { mimeType });
+    recorder = new MediaRecorder(activeStream, { mimeType });
   }
 
   let chunks = [];
@@ -506,6 +510,8 @@ async function startClientRender() {
 
   const duration = renderVideo.duration || 10;
   const startWall = performance.now();
+  const frameIntervalMs = 1000 / targetFps;
+  let lastFrameTime = 0;
 
   renderStageText.textContent = `Rendering ${dims.width}×${dims.height} @ ${targetFps}fps...`;
   renderPercentText.textContent = '0%';
@@ -517,14 +523,18 @@ async function startClientRender() {
   await renderVideo.play();
 
   await new Promise((resolve) => {
-    const step = () => {
+    const step = (now) => {
       if (state.cancelRequested || renderVideo.ended) {
         resolve();
         return;
       }
 
-      if (!renderVideo.paused) {
+      if (!renderVideo.paused && (now - lastFrameTime >= frameIntervalMs * 0.9)) {
+        lastFrameTime = now;
         glEnhancer.render(renderVideo, state.params);
+        if (canRequestFrame) {
+          videoTrack.requestFrame();
+        }
 
         const pct = Math.min(99, Math.round((renderVideo.currentTime / duration) * 100));
         renderBar.style.width = `${pct}%`;
@@ -553,7 +563,7 @@ async function startClientRender() {
   }
 
   // Free all GPU/media memory BEFORE assembling final Blob to prevent mobile OOM ("Aw, Snap!")
-  stream.getTracks().forEach((t) => t.stop());
+  activeStream.getTracks().forEach((t) => t.stop());
   if (audioCtx) audioCtx.close().catch(() => {});
   renderVideo.pause();
   renderVideo.removeAttribute('src');
