@@ -1,10 +1,10 @@
 /**
- * app.js
- * Main controller for JJ HD Enhancer:
- * - File upload (drag & drop + mobile-friendly file picker)
- * - Real-time Before/After Split-Screen comparison
- * - 3 TikTok presets + 5 manual WebGL sliders
- * - Client-side high-bitrate export via WebGL + MediaRecorder API with audio preservation
+ * app.js  — JJ HD Enhancer v3.0 Mobile-Safe
+ * Engine: WebCodecs ONLY (no MediaRecorder fallback = no OOM crash on Android)
+ * - Backpressure-controlled frame-by-frame encoding
+ * - Self-hosted mp4-muxer (no CDN dependency)
+ * - Auto mobile-safe resolution cap
+ * - Full audio preservation via AudioContext
  */
 
 'use strict';
@@ -36,20 +36,51 @@ const PRESETS = {
   }
 };
 
+// Mobile-safe bitrate map (lower = won't OOM Android browser)
 const BITRATE_MAP = {
-  standard: 12_000_000,
-  high: 25_000_000,
-  ultra: 45_000_000
+  standard: { desktop: 12_000_000, mobile:  8_000_000 },
+  high:     { desktop: 25_000_000, mobile: 14_000_000 },
+  ultra:    { desktop: 45_000_000, mobile: 20_000_000 }
 };
 
-const MOBILE_BITRATE_MAP = {
-  standard: 8_000_000,
-  high: 14_000_000,
-  ultra: 20_000_000
-};
+function isMobile() {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 900;
+}
 
-function isMobileDevice() {
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
+// ============================================================
+// MOBILE CAPABILITY CHECK — called once on page load
+// ============================================================
+function checkMobileCapabilities() {
+  const mobile = isMobile();
+  if (!mobile) return;
+
+  // Warn if WebCodecs not supported
+  if (!window.VideoEncoder || !window.VideoFrame) {
+    const warn = document.createElement('div');
+    warn.style.cssText = 'background:#b91c1c;color:#fff;padding:12px 16px;border-radius:10px;margin-bottom:12px;font-size:13px;text-align:center;';
+    warn.textContent = '⚠️ Browser ini tidak mendukung WebCodecs. Coba buka di Chrome/Lemur Browser terbaru.';
+    document.querySelector('.workspace')?.prepend(warn);
+  }
+
+  // Auto-cap mobile selections
+  const exportRes = document.getElementById('exportRes');
+  const exportFps = document.getElementById('exportFps');
+
+  // Lock mobile default to 1080p / 30fps for safety
+  if (exportRes) {
+    // Remove 2160 (4K) option on mobile — too heavy
+    Array.from(exportRes.options).forEach(opt => {
+      if (opt.value === '2160') opt.disabled = true;
+    });
+    if (exportRes.value === '2160') exportRes.value = '1440';
+  }
+  if (exportFps) {
+    // Remove 120fps on mobile (encoder won't handle it)
+    Array.from(exportFps.options).forEach(opt => {
+      if (opt.value === '120') opt.disabled = true;
+    });
+    if (exportFps.value === '120') exportFps.value = '60';
+  }
 }
 
 // ============================================================
@@ -72,29 +103,29 @@ const state = {
 // ============================================================
 // DOM ELEMENTS
 // ============================================================
-const dropzone          = document.getElementById('dropzone');
-const fileInput         = document.getElementById('fileInput');
-const pickFileBtn       = document.getElementById('pickFileBtn');
-const changeVideoBtn    = document.getElementById('changeVideoBtn');
-const playerWrapper     = document.getElementById('playerWrapper');
-const sourceVideo       = document.getElementById('sourceVideo');
-const beforeCanvas      = document.getElementById('beforeCanvas');
-const afterCanvas       = document.getElementById('afterCanvas');
-const afterLayer        = document.getElementById('afterLayer');
-const splitDivider      = document.getElementById('splitDivider');
-const comparisonViewport= document.getElementById('comparisonViewport');
+const dropzone           = document.getElementById('dropzone');
+const fileInput          = document.getElementById('fileInput');
+const pickFileBtn        = document.getElementById('pickFileBtn');
+const changeVideoBtn     = document.getElementById('changeVideoBtn');
+const playerWrapper      = document.getElementById('playerWrapper');
+const sourceVideo        = document.getElementById('sourceVideo');
+const beforeCanvas       = document.getElementById('beforeCanvas');
+const afterCanvas        = document.getElementById('afterCanvas');
+const afterLayer         = document.getElementById('afterLayer');
+const splitDivider       = document.getElementById('splitDivider');
+const comparisonViewport = document.getElementById('comparisonViewport');
 
-const metaFilename      = document.getElementById('metaFilename');
-const metaResolution    = document.getElementById('metaResolution');
-const metaDuration      = document.getElementById('metaDuration');
+const metaFilename       = document.getElementById('metaFilename');
+const metaResolution     = document.getElementById('metaResolution');
+const metaDuration       = document.getElementById('metaDuration');
 
-const playPauseBtn      = document.getElementById('playPauseBtn');
-const muteBtn           = document.getElementById('muteBtn');
-const timeReadout       = document.getElementById('timeReadout');
-const seekBar           = document.getElementById('seekBar');
+const playPauseBtn       = document.getElementById('playPauseBtn');
+const muteBtn            = document.getElementById('muteBtn');
+const timeReadout        = document.getElementById('timeReadout');
+const seekBar            = document.getElementById('seekBar');
 
-const presetBtns        = document.querySelectorAll('.preset-btn');
-const resetBtn          = document.getElementById('resetBtn');
+const presetBtns         = document.querySelectorAll('.preset-btn');
+const resetBtn           = document.getElementById('resetBtn');
 
 const sliders = {
   sharpness:  document.getElementById('sharpnessSlider'),
@@ -112,19 +143,19 @@ const sliderVals = {
   denoise:    document.getElementById('denoiseVal')
 };
 
-const exportRes         = document.getElementById('exportRes');
-const exportFps         = document.getElementById('exportFps');
-const exportBitrate     = document.getElementById('exportBitrate');
-const renderBtn         = document.getElementById('renderBtn');
-const renderProgress    = document.getElementById('renderProgress');
-const renderStageText   = document.getElementById('renderStageText');
-const renderPercentText = document.getElementById('renderPercentText');
-const renderBar         = document.getElementById('renderBar');
-const renderEta         = document.getElementById('renderEta');
-const cancelRenderBtn   = document.getElementById('cancelRenderBtn');
-const downloadBox       = document.getElementById('downloadBox');
-const downloadMeta      = document.getElementById('downloadMeta');
-const downloadLink      = document.getElementById('downloadLink');
+const exportRes          = document.getElementById('exportRes');
+const exportFps          = document.getElementById('exportFps');
+const exportBitrate      = document.getElementById('exportBitrate');
+const renderBtn          = document.getElementById('renderBtn');
+const renderProgress     = document.getElementById('renderProgress');
+const renderStageText    = document.getElementById('renderStageText');
+const renderPercentText  = document.getElementById('renderPercentText');
+const renderBar          = document.getElementById('renderBar');
+const renderEta          = document.getElementById('renderEta');
+const cancelRenderBtn    = document.getElementById('cancelRenderBtn');
+const downloadBox        = document.getElementById('downloadBox');
+const downloadMeta       = document.getElementById('downloadMeta');
+const downloadLink       = document.getElementById('downloadLink');
 
 const beforeCtx = beforeCanvas.getContext('2d');
 
@@ -143,6 +174,22 @@ function formatSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
+function computeExportDimensions(origW, origH, targetShortEdge) {
+  const isPortrait = origH >= origW;
+  let w, h;
+  if (isPortrait) {
+    w = targetShortEdge;
+    h = Math.round((origH / origW) * w);
+  } else {
+    h = targetShortEdge;
+    w = Math.round((origW / origH) * h);
+  }
+  return {
+    width:  w % 2 === 0 ? w : w - 1,
+    height: h % 2 === 0 ? h : h - 1
+  };
+}
+
 // ============================================================
 // FILE UPLOAD & VIDEO LOADING
 // ============================================================
@@ -152,8 +199,7 @@ pickFileBtn.addEventListener('click', (e) => {
 });
 
 dropzone.addEventListener('click', () => fileInput.click());
-
-changeVideoBtn.addEventListener('click', () => fileInput.click());
+changeVideoBtn?.addEventListener('click', () => fileInput.click());
 
 dropzone.addEventListener('dragover', (e) => {
   e.preventDefault();
@@ -191,30 +237,29 @@ function loadVideoFile(file) {
   sourceVideo.load();
 
   sourceVideo.onloadedmetadata = () => {
-    const vw = sourceVideo.videoWidth || 1080;
+    const vw = sourceVideo.videoWidth  || 1080;
     const vh = sourceVideo.videoHeight || 1920;
 
-    // Set preview canvas dimensions (keep aspect ratio, cap preview to 1080px for smooth 60fps UI)
-    const maxPreview = 1080;
+    // Cap preview resolution on mobile to save RAM during preview
+    const maxPreview = isMobile() ? 540 : 1080;
     const scale = Math.min(1, maxPreview / Math.max(vw, vh));
     const pw = Math.round(vw * scale);
     const ph = Math.round(vh * scale);
 
-    beforeCanvas.width = pw;
+    beforeCanvas.width  = pw;
     beforeCanvas.height = ph;
-    afterCanvas.width = pw;
-    afterCanvas.height = ph;
+    afterCanvas.width   = pw;
+    afterCanvas.height  = ph;
 
-    // Adjust viewport aspect ratio to match video
     comparisonViewport.style.aspectRatio = `${vw} / ${vh}`;
 
     if (!state.enhancer) {
       state.enhancer = new WebGLVideoEnhancer(afterCanvas);
     }
 
-    metaFilename.textContent = file.name;
+    metaFilename.textContent   = file.name;
     metaResolution.textContent = `${vw}×${vh}`;
-    metaDuration.textContent = formatTime(sourceVideo.duration);
+    metaDuration.textContent   = formatTime(sourceVideo.duration);
 
     dropzone.classList.add('hidden');
     playerWrapper.classList.remove('hidden');
@@ -307,17 +352,14 @@ splitDivider.addEventListener('pointerdown', (e) => {
   isDraggingSplit = true;
   splitDivider.setPointerCapture(e.pointerId);
 });
-
 comparisonViewport.addEventListener('pointerdown', (e) => {
   isDraggingSplit = true;
   updateSplit(e.clientX);
 });
-
 window.addEventListener('pointermove', (e) => {
   if (!isDraggingSplit) return;
   updateSplit(e.clientX);
 });
-
 window.addEventListener('pointerup', () => {
   isDraggingSplit = false;
 });
@@ -362,7 +404,7 @@ resetBtn.addEventListener('click', () => {
 });
 
 // ============================================================
-// CLIENT-SIDE EXPORT & RENDER ENGINE
+// CLIENT-SIDE EXPORT — WebCodecs ONLY (no MediaRecorder)
 // ============================================================
 renderBtn.addEventListener('click', async () => {
   if (!state.file || state.isRendering) return;
@@ -373,312 +415,132 @@ cancelRenderBtn.addEventListener('click', () => {
   state.cancelRequested = true;
 });
 
-function pickSupportedMimeType() {
-  // Prioritize hardware-accelerated / low-memory codecs (H.264 / VP8) over heavy software VP9 on mobile
-  const candidates = [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4;codecs=avc1',
-    'video/mp4',
-    'video/webm;codecs=h264,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-    'video/webm;codecs=vp9,opus'
-  ];
-  for (const mime of candidates) {
-    if (window.MediaRecorder && MediaRecorder.isTypeSupported(mime)) {
-      return mime;
-    }
-  }
-  return '';
-}
-
-function computeExportDimensions(origW, origH, targetShortEdge) {
-  const isPortrait = origH >= origW;
-  let w, h;
-  if (isPortrait) {
-    w = targetShortEdge;
-    h = Math.round((origH / origW) * w);
-  } else {
-    h = targetShortEdge;
-    w = Math.round((origW / origH) * h);
-  }
-  // Ensure even dimensions for hardware video encoders
-  return {
-    width: w % 2 === 0 ? w : w - 1,
-    height: h % 2 === 0 ? h : h - 1
-  };
-}
-
 async function startClientRender() {
-  state.isRendering = true;
+  // Verify WebCodecs support BEFORE starting
+  if (!window.VideoEncoder || !window.VideoFrame) {
+    alert('❌ Browser ini tidak mendukung WebCodecs API.\n\nGunakan Chrome atau Lemur Browser versi terbaru untuk export video.');
+    return;
+  }
+  if (!window.Mp4Muxer || !window.Mp4Muxer.Muxer) {
+    alert('❌ Library mp4-muxer gagal dimuat. Coba refresh halaman (tekan F5 atau Muat Ulang).');
+    return;
+  }
+
+  state.isRendering     = true;
   state.cancelRequested = false;
-  renderBtn.disabled = true;
+  renderBtn.disabled    = true;
   downloadBox.classList.add('hidden');
   renderProgress.classList.remove('hidden');
   cancelRenderBtn.classList.remove('hidden');
 
-  // Stop preview RAF loop during export to free GPU/CPU for mobile stability
+  // Stop preview RAF to free GPU for encode
   if (state.rafId) {
     cancelAnimationFrame(state.rafId);
     state.rafId = null;
   }
 
-  const mobile = isMobileDevice();
+  const mobile          = isMobile();
   const targetShortEdge = parseInt(exportRes.value, 10);
   const targetFps       = parseInt(exportFps.value, 10);
-  const bitrateTable    = mobile ? MOBILE_BITRATE_MAP : BITRATE_MAP;
-  const targetBitrate   = bitrateTable[exportBitrate.value] || (mobile ? 14_000_000 : 25_000_000);
+  const bitrateKey      = exportBitrate.value || 'high';
+  const targetBitrate   = BITRATE_MAP[bitrateKey][mobile ? 'mobile' : 'desktop'];
 
-  const mimeType = pickSupportedMimeType();
-  if (!mimeType) {
-    alert('Browser kamu tidak mendukung MediaRecorder API untuk export video.');
-    finishRenderCleanup();
-    return;
+  // Mobile safety: cap 4K → 1440p, 120fps → 60fps silently
+  let safeFps  = targetFps;
+  let safeEdge = targetShortEdge;
+  if (mobile) {
+    if (safeFps  > 60)   safeFps  = 60;
+    if (safeEdge > 1440) safeEdge = 1440;
   }
 
-  // Unload preview video & WebGL preview context during export to save ~50% mobile RAM/VRAM
+  // Free preview GPU context BEFORE encoding to save VRAM
   sourceVideo.pause();
   playPauseBtn.textContent = '▶️';
   state.isPlaying = false;
   sourceVideo.removeAttribute('src');
   sourceVideo.load();
-  if (state.enhancer && state.enhancer.gl) {
+  if (state.enhancer?.gl) {
     const losePreview = state.enhancer.gl.getExtension('WEBGL_lose_context');
     if (losePreview) losePreview.loseContext();
     state.enhancer = null;
   }
+  // Let browser GC run before heavy encode
+  await new Promise((r) => setTimeout(r, 100));
 
-  // Dedicated hidden video element for deterministic render
-  const renderVideo = document.createElement('video');
-  renderVideo.src = state.videoURL;
-  renderVideo.playsInline = true;
-  renderVideo.crossOrigin = 'anonymous';
-  renderVideo.muted = false;
-
+  // Get original video dimensions
+  const metaVideo = document.createElement('video');
+  metaVideo.muted = true;
+  metaVideo.playsInline = true;
+  metaVideo.src = state.videoURL;
   await new Promise((resolve, reject) => {
-    renderVideo.onloadedmetadata = resolve;
-    renderVideo.onerror = () => reject(new Error('Gagal memuat video untuk render'));
+    metaVideo.onloadedmetadata = resolve;
+    metaVideo.onerror = () => reject(new Error('Gagal membaca metadata video'));
   });
-
   const dims = computeExportDimensions(
-    renderVideo.videoWidth || 1080,
-    renderVideo.videoHeight || 1920,
-    targetShortEdge
+    metaVideo.videoWidth  || 1080,
+    metaVideo.videoHeight || 1920,
+    safeEdge
   );
+  metaVideo.removeAttribute('src');
+  metaVideo.load();
 
-  // ============================================================
-  // ENGINE 1: WebCodecs (Non-real-time, backpressure-controlled)
-  // Supports 1080p, 2K, 4K, 60fps, 120fps on HP without OOM crash!
-  // ============================================================
-  if (typeof window.exportWithWebCodecs === 'function' && window.VideoEncoder && window.Mp4Muxer) {
-    try {
-      const startWall = performance.now();
-      renderStageText.textContent = `WebCodecs Render ${dims.width}×${dims.height} @ ${targetFps}fps...`;
-      renderPercentText.textContent = '0%';
-      renderBar.style.width = '0%';
-      renderEta.textContent = 'Memulai WebCodecs hardware encoder...';
-
-      // Release temp metadata video before WebCodecs opens its own
-      renderVideo.removeAttribute('src');
-      renderVideo.load();
-
-      const wcBlob = await window.exportWithWebCodecs({
-        file: state.file,
-        videoURL: state.videoURL,
-        dims,
-        fps: targetFps,
-        bitrate: targetBitrate,
-        params: state.params,
-        isCancelled: () => state.cancelRequested,
-        onProgress: (pct, msg) => {
-          renderBar.style.width = `${pct}%`;
-          renderPercentText.textContent = `${pct}%`;
-          renderStageText.textContent = msg;
-          const elapsedSec = (performance.now() - startWall) / 1000;
-          if (pct > 3) {
-            const totalEst = elapsedSec / (pct / 100);
-            const remaining = Math.max(0, Math.ceil(totalEst - elapsedSec));
-            renderEta.textContent = `Estimasi sisa waktu: ~${remaining} detik`;
-          }
-        }
-      });
-
-      if (state.cancelRequested || !wcBlob) {
-        renderStageText.textContent = 'Render dibatalkan.';
-        finishRenderCleanup();
-        return;
-      }
-
-      const baseName = state.file.name.replace(/\.[^.]+$/, '');
-      const outName = `${baseName}_JJ_HD_${exportRes.value}p_${targetFps}fps.mp4`;
-      if (state.downloadURL) URL.revokeObjectURL(state.downloadURL);
-      state.downloadURL = URL.createObjectURL(wcBlob);
-
-      renderBar.style.width = '100%';
-      renderPercentText.textContent = '100%';
-      renderStageText.textContent = 'Selesai (MP4 WebCodecs)!';
-      renderEta.textContent = `Selesai dalam ${((performance.now() - startWall) / 1000).toFixed(1)} detik`;
-
-      downloadLink.href = state.downloadURL;
-      downloadLink.download = outName;
-      downloadMeta.textContent = `${dims.width}×${dims.height} • ${targetFps}fps • ${formatSize(wcBlob.size)}`;
-      downloadBox.classList.remove('hidden');
-
-      finishRenderCleanup();
-      return;
-    } catch (wcErr) {
-      console.warn('[JJ HD Enhancer] WebCodecs fallback to MediaRecorder:', wcErr);
-      renderVideo.src = state.videoURL;
-      await new Promise((resolve) => { renderVideo.onloadedmetadata = resolve; });
-    }
-  }
-
-  // ============================================================
-  // ENGINE 2: MediaRecorder Fallback
-  // ============================================================
-
-  // Single offscreen WebGL export canvas (avoids 2D canvas duplication & mobile OOM)
-  let glCanvas = document.createElement('canvas');
-  glCanvas.width = dims.width;
-  glCanvas.height = dims.height;
-  let glEnhancer = new WebGLVideoEnhancer(glCanvas);
-
-  // Use manual frame capture (0) when requestFrame() is supported so encoder queue never overflows RAM
-  const stream = glCanvas.captureStream(0);
-  const videoTrack = stream.getVideoTracks()[0];
-  const canRequestFrame = videoTrack && typeof videoTrack.requestFrame === 'function';
-  const fallbackStream = canRequestFrame ? null : glCanvas.captureStream(targetFps);
-  const activeStream = canRequestFrame ? stream : fallbackStream;
-
-  // Preserve original audio using AudioContext ONLY (avoids renderVideo.captureStream duplicating video frames)
-  let audioCtx = null;
-  try {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const srcNode = audioCtx.createMediaElementSource(renderVideo);
-    const destNode = audioCtx.createMediaStreamDestination();
-    srcNode.connect(destNode);
-    const track = destNode.stream.getAudioTracks()[0];
-    if (track) activeStream.addTrack(track);
-  } catch (audioErr) {
-    console.warn('[JJ HD Enhancer] Audio capture fallback:', audioErr);
-  }
-
-  let recorder;
-  try {
-    recorder = new MediaRecorder(activeStream, {
-      mimeType,
-      videoBitsPerSecond: targetBitrate,
-      audioBitsPerSecond: 128000
-    });
-  } catch {
-    recorder = new MediaRecorder(activeStream, { mimeType });
-  }
-
-  let chunks = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
-
-  const duration = renderVideo.duration || 10;
-  const startWall = performance.now();
-  const frameIntervalMs = 1000 / targetFps;
-  let lastFrameTime = 0;
-
-  renderStageText.textContent = `Rendering ${dims.width}×${dims.height} @ ${targetFps}fps...`;
+  renderStageText.textContent   = `WebCodecs ${dims.width}×${dims.height} @ ${safeFps}fps...`;
   renderPercentText.textContent = '0%';
-  renderBar.style.width = '0%';
+  renderBar.style.width         = '0%';
+  renderEta.textContent         = 'Memulai encoder...';
 
-  // Use 1000ms timeslice to reduce chunk array overhead in RAM
-  recorder.start(1000);
-  renderVideo.currentTime = 0;
-  await renderVideo.play();
+  const startWall = performance.now();
 
-  await new Promise((resolve) => {
-    const step = (now) => {
-      if (state.cancelRequested || renderVideo.ended) {
-        resolve();
-        return;
-      }
-
-      if (!renderVideo.paused && (now - lastFrameTime >= frameIntervalMs * 0.9)) {
-        lastFrameTime = now;
-        glEnhancer.render(renderVideo, state.params);
-        if (canRequestFrame) {
-          videoTrack.requestFrame();
-        }
-
-        const pct = Math.min(99, Math.round((renderVideo.currentTime / duration) * 100));
-        renderBar.style.width = `${pct}%`;
+  try {
+    const wcBlob = await window.exportWithWebCodecs({
+      file:        state.file,
+      videoURL:    state.videoURL,
+      dims,
+      fps:         safeFps,
+      bitrate:     targetBitrate,
+      params:      state.params,
+      isCancelled: () => state.cancelRequested,
+      onProgress:  (pct, msg) => {
+        renderBar.style.width         = `${pct}%`;
         renderPercentText.textContent = `${pct}%`;
-
+        renderStageText.textContent   = msg;
         const elapsedSec = (performance.now() - startWall) / 1000;
         if (pct > 3) {
-          const totalEst = elapsedSec / (pct / 100);
+          const totalEst  = elapsedSec / (pct / 100);
           const remaining = Math.max(0, Math.ceil(totalEst - elapsedSec));
-          renderEta.textContent = `Estimasi sisa waktu: ~${remaining} detik`;
+          renderEta.textContent = `Sisa waktu: ~${remaining} detik`;
         }
       }
-
-      requestAnimationFrame(step);
-    };
-
-    renderVideo.onended = resolve;
-    requestAnimationFrame(step);
-  });
-
-  if (recorder.state !== 'inactive') {
-    await new Promise((resolve) => {
-      recorder.onstop = resolve;
-      recorder.stop();
     });
+
+    if (state.cancelRequested || !wcBlob) {
+      renderStageText.textContent = 'Render dibatalkan.';
+      finishRenderCleanup();
+      return;
+    }
+
+    const baseName = state.file.name.replace(/\.[^.]+$/, '');
+    const outName  = `${baseName}_JJ_HD_${safeEdge}p_${safeFps}fps.mp4`;
+
+    if (state.downloadURL) URL.revokeObjectURL(state.downloadURL);
+    state.downloadURL = URL.createObjectURL(wcBlob);
+
+    const elapsed = ((performance.now() - startWall) / 1000).toFixed(1);
+    renderBar.style.width         = '100%';
+    renderPercentText.textContent = '100%';
+    renderStageText.textContent   = '✅ Selesai!';
+    renderEta.textContent         = `Selesai dalam ${elapsed} detik`;
+
+    downloadLink.href      = state.downloadURL;
+    downloadLink.download  = outName;
+    downloadMeta.textContent = `${dims.width}×${dims.height} • ${safeFps}fps • ${formatSize(wcBlob.size)}`;
+    downloadBox.classList.remove('hidden');
+
+  } catch (err) {
+    console.error('[JJ HD Enhancer] Export error:', err);
+    renderStageText.textContent = `❌ Gagal: ${err.message || err}`;
+    renderEta.textContent = 'Coba resolusi lebih rendah atau FPS lebih kecil.';
   }
-
-  // Free all GPU/media memory BEFORE assembling final Blob to prevent mobile OOM ("Aw, Snap!")
-  activeStream.getTracks().forEach((t) => t.stop());
-  if (audioCtx) audioCtx.close().catch(() => {});
-  renderVideo.pause();
-  renderVideo.removeAttribute('src');
-  renderVideo.load();
-
-  if (glEnhancer && glEnhancer.gl) {
-    const loseCtx = glEnhancer.gl.getExtension('WEBGL_lose_context');
-    if (loseCtx) loseCtx.loseContext();
-  }
-  glCanvas.width = 0;
-  glCanvas.height = 0;
-  glCanvas = null;
-  glEnhancer = null;
-
-  if (state.cancelRequested) {
-    chunks.length = 0;
-    renderStageText.textContent = 'Render dibatalkan.';
-    finishRenderCleanup();
-    return;
-  }
-
-  renderStageText.textContent = 'Menyimpan file video...';
-  await new Promise((r) => setTimeout(r, 50));
-
-  const blob = new Blob(chunks, { type: mimeType });
-  chunks.length = 0; // Release chunk references immediately
-  chunks = null;
-
-  const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-  const baseName = state.file.name.replace(/\.[^.]+$/, '');
-  const outName = `${baseName}_JJ_HD_${exportRes.value}p_${targetFps}fps.${ext}`;
-
-  if (state.downloadURL) URL.revokeObjectURL(state.downloadURL);
-  state.downloadURL = URL.createObjectURL(blob);
-
-  renderBar.style.width = '100%';
-  renderPercentText.textContent = '100%';
-  renderStageText.textContent = 'Selesai!';
-  renderEta.textContent = `Selesai dalam ${((performance.now() - startWall) / 1000).toFixed(1)} detik`;
-
-  downloadLink.href = state.downloadURL;
-  downloadLink.download = outName;
-  downloadMeta.textContent = `${dims.width}×${dims.height} • ${targetFps}fps • ${formatSize(blob.size)}`;
-  downloadBox.classList.remove('hidden');
 
   finishRenderCleanup();
 }
@@ -687,6 +549,8 @@ function finishRenderCleanup() {
   state.isRendering = false;
   renderBtn.disabled = false;
   cancelRenderBtn.classList.add('hidden');
+
+  // Restore preview video
   if (state.videoURL && !sourceVideo.src) {
     sourceVideo.src = state.videoURL;
     sourceVideo.load();
@@ -696,3 +560,8 @@ function finishRenderCleanup() {
   }
   startPreviewLoop();
 }
+
+// ============================================================
+// INIT
+// ============================================================
+checkMobileCapabilities();
