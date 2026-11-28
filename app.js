@@ -466,6 +466,77 @@ async function startClientRender() {
     targetShortEdge
   );
 
+  // ============================================================
+  // ENGINE 1: WebCodecs (Non-real-time, backpressure-controlled)
+  // Supports 1080p, 2K, 4K, 60fps, 120fps on HP without OOM crash!
+  // ============================================================
+  if (typeof window.exportWithWebCodecs === 'function' && window.VideoEncoder && window.Mp4Muxer) {
+    try {
+      const startWall = performance.now();
+      renderStageText.textContent = `WebCodecs Render ${dims.width}×${dims.height} @ ${targetFps}fps...`;
+      renderPercentText.textContent = '0%';
+      renderBar.style.width = '0%';
+      renderEta.textContent = 'Memulai WebCodecs hardware encoder...';
+
+      // Release temp metadata video before WebCodecs opens its own
+      renderVideo.removeAttribute('src');
+      renderVideo.load();
+
+      const wcBlob = await window.exportWithWebCodecs({
+        file: state.file,
+        videoURL: state.videoURL,
+        dims,
+        fps: targetFps,
+        bitrate: targetBitrate,
+        params: state.params,
+        isCancelled: () => state.cancelRequested,
+        onProgress: (pct, msg) => {
+          renderBar.style.width = `${pct}%`;
+          renderPercentText.textContent = `${pct}%`;
+          renderStageText.textContent = msg;
+          const elapsedSec = (performance.now() - startWall) / 1000;
+          if (pct > 3) {
+            const totalEst = elapsedSec / (pct / 100);
+            const remaining = Math.max(0, Math.ceil(totalEst - elapsedSec));
+            renderEta.textContent = `Estimasi sisa waktu: ~${remaining} detik`;
+          }
+        }
+      });
+
+      if (state.cancelRequested || !wcBlob) {
+        renderStageText.textContent = 'Render dibatalkan.';
+        finishRenderCleanup();
+        return;
+      }
+
+      const baseName = state.file.name.replace(/\.[^.]+$/, '');
+      const outName = `${baseName}_JJ_HD_${exportRes.value}p_${targetFps}fps.mp4`;
+      if (state.downloadURL) URL.revokeObjectURL(state.downloadURL);
+      state.downloadURL = URL.createObjectURL(wcBlob);
+
+      renderBar.style.width = '100%';
+      renderPercentText.textContent = '100%';
+      renderStageText.textContent = 'Selesai (MP4 WebCodecs)!';
+      renderEta.textContent = `Selesai dalam ${((performance.now() - startWall) / 1000).toFixed(1)} detik`;
+
+      downloadLink.href = state.downloadURL;
+      downloadLink.download = outName;
+      downloadMeta.textContent = `${dims.width}×${dims.height} • ${targetFps}fps • ${formatSize(wcBlob.size)}`;
+      downloadBox.classList.remove('hidden');
+
+      finishRenderCleanup();
+      return;
+    } catch (wcErr) {
+      console.warn('[JJ HD Enhancer] WebCodecs fallback to MediaRecorder:', wcErr);
+      renderVideo.src = state.videoURL;
+      await new Promise((resolve) => { renderVideo.onloadedmetadata = resolve; });
+    }
+  }
+
+  // ============================================================
+  // ENGINE 2: MediaRecorder Fallback
+  // ============================================================
+
   // Single offscreen WebGL export canvas (avoids 2D canvas duplication & mobile OOM)
   let glCanvas = document.createElement('canvas');
   glCanvas.width = dims.width;
